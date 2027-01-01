@@ -1,0 +1,90 @@
+name: Ghost API
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  cross-origin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      database:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: disposable
+          MARIADB_DATABASE: velo
+          MARIADB_USER: velo
+          MARIADB_PASSWORD: disposable
+        ports:
+          - 3307:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=3s --health-retries=20
+    env:
+      RQ_TEST_URL: https://127.0.0.1:9443/index.php
+      RQ_TEST_ORIGIN: https://127.0.0.1:8443
+      RQ_TEST_KEY: disposable-test-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y apache2 libapache2-mod-php8.3 php8.3-mysql php8.3-curl zip unzip
+      - name: Serve PHP API over HTTPS
+        run: |
+          set -eu
+          find . -name '*.php' -exec php -l {} \; | tee /tmp/lint
+          ! grep -q 'Errors parsing' /tmp/lint
+          php -r '$db=new PDO("mysql:host=127.0.0.1;port=3307;dbname=velo","velo","disposable"); $db->exec(file_get_contents("private/schema.sql"));'
+          bash build.sh
+          sudo mkdir /var/www/velo-api
+          sudo chown "$USER" /var/www/velo-api
+          unzip -q velo-ghost-backend.zip -d /var/www/velo-api
+          php -r '$c=["dsn"=>"mysql:host=127.0.0.1;port=3307;dbname=velo;charset=utf8mb4","db_user"=>"velo","db_password"=>"disposable","origins"=>[getenv("RQ_TEST_ORIGIN")],"key_hash"=>hash("sha256",getenv("RQ_TEST_KEY"))];echo "<?php return ".var_export($c,true).";";' >/var/www/velo-api/private/config.php
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout /tmp/test.key -out /tmp/test.crt
+          sudo cp /tmp/test.{crt,key} /etc/apache2/
+          sudo a2enmod ssl
+          sudo tee /etc/apache2/conf-enabled/velo.conf >/dev/null <<'CONF'
+          Listen 127.0.0.1:9443
+          <VirtualHost 127.0.0.1:9443>
+            DocumentRoot /var/www/velo-api
+            SSLEngine on
+            SSLCertificateFile /etc/apache2/test.crt
+            SSLCertificateKeyFile /etc/apache2/test.key
+            <Directory /var/www/velo-api>
+              AllowOverride AuthConfig
+              Require all granted
+              AcceptPathInfo On
+            </Directory>
+          </VirtualHost>
+          CONF
+          sudo service apache2 restart
+          for file in schema.sql config.example.php config.php; do
+            test "$(curl -sS --cacert /tmp/test.crt -o /dev/null -w '%{http_code}' "https://127.0.0.1:9443/private/$file")" = 403
+          done
+      - name: Check legacy access
+        run: NODE_EXTRA_CA_CERTS=/tmp/test.crt node tests/legacy.mjs
+      - name: Check PKCE redirect, exclusive session access and revocation
+        run: |
+          php <<'PHP'
+          <?php
+          $file='/var/www/velo-api/private/config.php';
+          $config=require $file;
+          $db=require '/var/www/velo-api/private/db.php';
+          $db->exec(file_get_contents('/var/www/velo-api/private/sessions.sql'));
+          $db->prepare('INSERT INTO rq_sessions VALUES (?,?,UNIX_TIMESTAMP()+60)')->execute([hash('sha256',str_repeat('a',64)),hash('sha256','test')]);
+          $config['oidc']=['client_id'=>'test','client_secret'=>'fake','redirect_uri'=>getenv('RQ_TEST_URL').'/callback'];
+          file_put_contents($file,'<?php return '.var_export($config,true).';');
+          PHP
+          sudo service apache2 restart
+          NODE_EXTRA_CA_CERTS=/tmp/test.crt node tests/oidc.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WHC-deployment
+          path: velo-ghost-backend.zip
+          if-no-files-found: error
