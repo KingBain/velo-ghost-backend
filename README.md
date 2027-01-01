@@ -2,13 +2,18 @@
 
 The game and API can run on separate HTTPS hosts, including different ports. The PHP host needs no game assets or Node runtime. Use PHP 8.2+ with PDO MySQL and MariaDB 10.6+.
 
-## Install
+## WHC installation
+
+Run `bash build.sh` or download the WHC-deployment artifact from Actions and unpack its outer wrapper locally. Extract **velo-ghost-backend.zip** directly into the dedicated HTTPS document root. Remove the uploaded ZIP immediately. Do not deploy GitHub’s source archive. The only root file in the deployment ZIP is index.php. Enable Show Hidden Files in cPanel to verify private/.htaccess survived extraction. Keep existing cPanel PHP handler settings.
+
+**Before adding credentials**, open /private/schema.sql and /private/config.example.php on the API host. Both must return HTTP 403. Stop if either returns anything else. Apache 2.4 or a compatible server must honor Require all denied in .htaccess (AllowOverride AuthConfig). Nginx ignores .htaccess. Verify /index.php/health reaches PHP and returns 503 for missing settings. Repeat the protection checks after every upgrade. Keep backups outside the site and preserve private/config.php, which the ZIP excludes.
+
 
 1. Create a database and import [private/schema.sql](private/schema.sql) once. Give the runtime account SELECT, INSERT and DELETE on rq_ghosts. Race rows use the same table with laps and seconds. The earlier branch's rq_ghosts table is compatible.
-2. Put the contents of private/ outside the web root, by default in velo-private beside the document root. Override VELO_PRIVATE or edit the path in public/index.php if necessary. Copy config.example.php to config.php there. Set the DSN, database credentials and exact frontend origins (scheme, host and optional port, no path or trailing slash). Include the API origin if the game also runs there.
+2. Copy private/config.example.php to private/config.php in cPanel. Set the DSN, database credentials and exact frontend origins (scheme, host and optional port, no path or trailing slash). Include the API origin if the game also runs there.
 3. Import [private/sessions.sql](private/sessions.sql) for both new and existing installations. Grant SELECT, INSERT and DELETE on rq_sessions. Existing ghosts and browser deletion keys need no migration. Enable PHP sessions, cURL and outbound HTTPS to auth.bainer.ca. Keep PHP session storage private.
 4. Register a dedicated **confidential web client** in Bainer Auth with authorization code, PKCE S256, client_secret_post and scope openid. Register the exact PHP callback, e.g. https://velo514.bainer.ca/index.php/callback for the default API. Set oidc.client_id, oidc.client_secret and oidc.redirect_uri in private/config.php. Existing servers must explicitly add the entire oidc entry from the example. Never publish the secret. Restrict client access at Bainer Auth if membership should be limited. Otherwise every authenticated subject for this client joins the same ghost pool.
-5. Publish only public/index.php. Enable HTTPS and PATH_INFO, preserving REQUEST_URI. PHP must see HTTPS=on or 1. Forward OPTIONS, GET, POST, DELETE and X-Ghost-Session and X-Delete-Key. Allow anonymous preflight. Limit rates on the host, omit callback query strings from logs and do not log credentials or session headers.
+5. Enable HTTPS and PATH_INFO, preserving REQUEST_URI. PHP must see HTTPS=on or 1. Forward OPTIONS, GET, POST, DELETE and X-Ghost-Session and X-Delete-Key. Allow anonymous preflight. Limit rates on the host, omit callback query strings from logs and do not log credentials or session headers.
 6. Serve ride-on-quest/ over HTTPS. Allow the API in connect-src. Use a trusted game origin dedicated to the game. Allow popups and preserve window.opener across login redirects (avoid COOP same-origin). In Settings → Ghost sharing, verify the API URL and sign in. Test both providers and disconnect. Check that signed-out rides still work and that uploads require separate opt-in.
 
 ## Sign-in and upgrades

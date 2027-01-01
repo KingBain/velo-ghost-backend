@@ -35,7 +35,7 @@ if (strtolower($_SERVER['HTTPS'] ?? '') !== 'on' && ($_SERVER['HTTPS'] ?? '') !=
     reject(403, 'HTTPS required');
 }
 // Override this path on hosts that keep private files elsewhere.
-$private = getenv('VELO_PRIVATE') ?: dirname($_SERVER['DOCUMENT_ROOT']) . '/velo-private';
+$private = getenv('VELO_PRIVATE') ?: __DIR__ . '/private';
 if (!is_file($private . '/config.php')) reject(503, 'Private configuration missing');
 $config = require $private . '/config.php';
 header('Vary: Origin');
