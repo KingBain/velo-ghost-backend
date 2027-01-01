@@ -25,9 +25,10 @@ function provider(string $endpoint, array $options): array
 function loginFlow(array $config, string $path): never
 {
     $client = $config['oidc'];
-    foreach (['client_id', 'client_secret', 'redirect_uri'] as $field) {
+    foreach (['client_id', 'redirect_uri'] as $field) {
         if (empty($client[$field])) reject(503, 'Configure Bainer Auth');
     }
+    if (!empty($client['client_secret'])) reject(503, 'Public client required. Remove the old client secret.');
     if (!str_starts_with($client['redirect_uri'], 'https://')) reject(503, 'HTTPS callback required');
     session_name('__Host-VeloLogin');
     session_start(['use_strict_mode' => 1, 'use_only_cookies' => 1, 'cookie_path' => '/',
@@ -57,12 +58,14 @@ function loginFlow(array $config, string $path): never
         || !hash_equals($flow['state'], $_GET['state'])) reject(400, 'Invalid or expired login');
     $_SESSION = [];
     session_destroy();
+    if (!in_array($flow['target'], $config['origins'], true)) reject(403, 'Unknown game');
     if (!is_string($_GET['code'] ?? null) || empty($_GET['code'])) reject(400, 'Login cancelled');
 
+    // Public client: allowlist the request fields even when upgrading an old config.
     $tokens = provider('token', [CURLOPT_POSTFIELDS => http_build_query([
         'grant_type' => 'authorization_code', 'code' => $_GET['code'],
         'redirect_uri' => $client['redirect_uri'], 'client_id' => $client['client_id'],
-        'client_secret' => $client['client_secret'], 'code_verifier' => $flow['verifier'],
+        'code_verifier' => $flow['verifier'],
     ])]);
     // Resolve the subject via UserInfo with the access token from this exchange only.
     // Never accept a client-supplied ID token, access token or subject.

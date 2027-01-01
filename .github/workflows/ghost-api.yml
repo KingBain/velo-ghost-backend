@@ -78,7 +78,7 @@ jobs:
           $db=require '/var/www/velo-api/private/db.php';
           $db->exec(file_get_contents('/var/www/velo-api/private/sessions.sql'));
           $db->prepare('INSERT INTO rq_sessions VALUES (?,?,UNIX_TIMESTAMP()+60)')->execute([hash('sha256',str_repeat('a',64)),hash('sha256','test')]);
-          $config['oidc']=['client_id'=>'test','client_secret'=>'fake','redirect_uri'=>getenv('RQ_TEST_URL').'/callback'];
+          $config['oidc']=['client_id'=>'test','redirect_uri'=>getenv('RQ_TEST_URL').'/callback'];
           file_put_contents($file,'<?php return '.var_export($config,true).';');
           PHP
           sudo service apache2 restart
