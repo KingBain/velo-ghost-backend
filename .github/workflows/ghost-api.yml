@@ -1,0 +1,78 @@
+name: Ghost API
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  cross-origin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      database:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: disposable
+          MARIADB_DATABASE: velo
+          MARIADB_USER: velo
+          MARIADB_PASSWORD: disposable
+        ports:
+          - 3307:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=3s --health-retries=20
+    env:
+      RQ_TEST_URL: https://127.0.0.1:9443/index.php
+      RQ_TEST_ORIGIN: https://127.0.0.1:8443
+      RQ_TEST_KEY: disposable-test-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y php8.3-fpm php8.3-mysql php8.3-curl nginx
+      - name: Serve PHP API over HTTPS
+        run: |
+          set -eu
+          find . -name '*.php' -exec php -l {} \; | tee /tmp/lint
+          ! grep -q 'Errors parsing' /tmp/lint
+          php -r '$db=new PDO("mysql:host=127.0.0.1;port=3307;dbname=velo","velo","disposable"); $db->exec(file_get_contents("private/schema.sql"));'
+          cp -r private /tmp/velo-private
+          cp -r public /tmp/velo-api
+          php -r '$c=["dsn"=>"mysql:host=127.0.0.1;port=3307;dbname=velo;charset=utf8mb4","db_user"=>"velo","db_password"=>"disposable","origins"=>[getenv("RQ_TEST_ORIGIN")],"key_hash"=>hash("sha256",getenv("RQ_TEST_KEY"))];echo "<?php return ".var_export($c,true).";";' >/tmp/velo-private/config.php
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout /tmp/test.key -out /tmp/test.crt
+          sudo tee /etc/nginx/conf.d/velo.conf >/dev/null <<'CONF'
+          server {
+            listen 127.0.0.1:9443 ssl;
+            ssl_certificate /tmp/test.crt;
+            ssl_certificate_key /tmp/test.key;
+            root /tmp/velo-api;
+            location /index.php/ {
+              include fastcgi_params;
+              fastcgi_param SCRIPT_FILENAME /tmp/velo-api/index.php;
+              fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+            }
+          }
+          CONF
+          sudo service php8.3-fpm restart
+          sudo service nginx restart
+      - name: Check legacy access
+        run: NODE_EXTRA_CA_CERTS=/tmp/test.crt node tests/legacy.mjs
+      - name: Check PKCE redirect, exclusive session access and revocation
+        run: |
+          php <<'PHP'
+          <?php
+          $file='/tmp/velo-private/config.php';
+          $config=require $file;
+          $db=require '/tmp/velo-private/db.php';
+          $db->exec(file_get_contents('/tmp/velo-private/sessions.sql'));
+          $db->prepare('INSERT INTO rq_sessions VALUES (?,?,UNIX_TIMESTAMP()+60)')->execute([hash('sha256',str_repeat('a',64)),hash('sha256','test')]);
+          $config['oidc']=['client_id'=>'test','client_secret'=>'fake','redirect_uri'=>getenv('RQ_TEST_URL').'/callback'];
+          file_put_contents($file,'<?php return '.var_export($config,true).';');
+          PHP
+          sudo service php8.3-fpm restart
+          NODE_EXTRA_CA_CERTS=/tmp/test.crt node tests/oidc.mjs
